@@ -144,11 +144,14 @@ function month(m){
   const pts=counted.reduce((a,d)=>a+score(d),0),max=counted.reduce((a,d)=>a+possible(S.days[d]),0);
   return{dates,pts,max,pct:max?pts/max:0};
 }
+/* share of a month's habit points that you keep */
+const keep=pct=>pct>=.9?1:pct>=.8?.9:pct>=.7?.8:0;
+const kept=m=>Math.round(m.pts*keep(m.pct));
 /* A month banks once its last day can no longer be edited */
 function balance(){
   const open=add(today(),-1).slice(0,7);
   const months=[...new Set(Object.keys(S.days).map(d=>d.slice(0,7)))];
-  const banked=months.filter(m=>m<open).map(month).filter(m=>m.pct>=.7).reduce((a,m)=>a+m.pts,0);
+  const banked=months.filter(m=>m<open).map(month).reduce((a,m)=>a+kept(m),0);
   const spent=S.rewards.reduce((a,r)=>a+(r.claimed?r.cost:0),0);
   const bonus=(S.goals||[]).reduce((a,g)=>a+(g.done?g.points:0),0);
   const books=S.books.reduce((a,b)=>a+(b.points||0),0);
@@ -252,7 +255,7 @@ function monthView(){
   const worst=Object.entries(miss).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([id,c])=>`<div class="row"><span>${esc(S.habits.find(h=>h.id===id)?.name)}</span><span class="sm">missed ${c}</span></div>`).join('');
   const prev=add(mon+'-01',-1).slice(0,7),next=add(mon+'-01',32).slice(0,7);
   return `<div class="head"><h1>${nice(mon+'-01',{month:'long',year:'numeric'})}</h1><div style="display:flex">${prev>=S.start.slice(0,7)?`<button class="link" style="padding:10px" data-a="mon" data-v="${prev}" aria-label="Previous month">‹</button>`:''}${next<=today().slice(0,7)?`<button class="link" style="padding:10px" data-a="mon" data-v="${next}" aria-label="Next month">›</button>`:''}</div></div>
-  <div class="card"><div><span style="font-size:34px;font-weight:700">${num(m.pts)}</span> <span class="sm">of ${num(m.max)} points so far</span></div><div style="color:#0f6b50;font-weight:600">${Math.round(m.pct*100)}% · ${m.pct>=.7?'70% or more, so it counts':'below the 70% needed to count'}</div></div>
+  <div class="card"><div><span style="font-size:34px;font-weight:700">${num(m.pts)}</span> <span class="sm">of ${num(m.max)} points so far</span></div><div style="color:#0f6b50;font-weight:600">${Math.floor(m.pct*100+1e-9)}% · ${keep(m.pct)?'you would keep '+num(kept(m))+' points ('+keep(m.pct)*100+'%)':'below the 70% needed to keep any'}</div><div class="sm">90%+ keeps 100% · 80–89.9% keeps 90% · 70–79.9% keeps 80%</div></div>
   <div class="card"><div class="row"><span class="l">Books this month</span><span>${booksIn(mon)} · minimum 1</span></div></div>
   <div class="card" style="padding:14px"><div class="g">${cells}</div><div class="sm">Darker means more of that day’s points</div></div>
   ${stats?`<div class="card">${stats}</div>`:''}
@@ -273,7 +276,7 @@ function rewardsView(){
     ${r.claimed?'':`<button class="sm" style="align-self:flex-start;padding:6px 0" data-a="reward" data-v="${r.id}">Edit</button>`}</div>`;
   };
   return `<div class="head"><h1>Rewards</h1><button class="plus" data-a="reward" data-v="" aria-label="Add reward">+</button></div>
-  <div><span style="font-size:34px;font-weight:700">${num(bal)}</span> <span class="sm">points to spend</span><div class="sm">${num(pending)} waiting. They bank when the month ends at 70% or more.</div></div>
+  <div><span style="font-size:34px;font-weight:700">${num(bal)}</span> <span class="sm">points to spend</span><div class="sm">${num(pending)} waiting. When the month ends, 90%+ banks all of them, 80%+ banks 90%, 70%+ banks 80%.</div></div>
   ${[...S.rewards].sort((a,b)=>!!a.claimed-!!b.claimed||!!b.big-!!a.big).map(card).join('')}`;
 }
 
