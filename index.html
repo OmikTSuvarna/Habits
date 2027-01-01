@@ -67,12 +67,11 @@ const EVERY=[0,1,2,3,4,5,6];
 
 function seed(){
   const h=(id,name,note,core,w,days,extra)=>Object.assign({id,name,note,core,w,days,skips:4,from:today()},extra);
-  return {start:today(),mode:'home',bed:'10:30',book:'',books:[],weights:[],created:Date.now(),
+  return {start:today(),mode:'home',bed:'23:00',book:'',books:[],weights:[],created:Date.now(),
     habits:[
       h('w1','Breakfast walk','45 min',true,10,EVERY,{walk:true}),
       h('w2','Lunch walk','30 min',true,10,EVERY,{walk:true}),
       h('w3','Dinner walk','30–45 min',true,10,EVERY,{walk:true}),
-      h('read','Read 20 pages','',true,15,EVERY,{read:true}),
       h('bed','In bed on time','',true,25,EVERY,{bed:true}),
       h('str','Strength','',false,20,[0,2,4],{strength:true}),
       h('wr','Writing','5 sentences, 1 new word',false,10,EVERY)
@@ -91,6 +90,14 @@ let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S){S=seed()}
 function upgrade(){
+  if(!S.noPages){ /* reading is now a monthly book target */
+    const t=iso(new Date()),h=S.habits.find(h=>h.id==='read');
+    if(h&&!h.end){h.end=t;const d=S.days[t];if(d){d.snap=d.snap.filter(x=>x.id!=='read');delete d.done.read;delete d.skip.read}}
+    S.books.forEach(b=>{if(b.points===undefined)b.points=400});
+    if(S.bed==='10:30')S.bed='23:00';
+    else{const[h2,m]=S.bed.split(':').map(Number);if(h2<12)S.bed=pad(h2+12)+':'+pad(m);if(S.bed<'19:00')S.bed='23:00'}
+    S.noPages=true;
+  }
   const snapW=w=>[10,15,20,25].reduce((a,b)=>Math.abs(b-w)<Math.abs(a-w)?b:a);
   S.habits.forEach(h=>{h.w=snapW(h.w);if(h.next)h.next.w=snapW(h.next.w)});
   Object.values(S.days).forEach(d=>d.snap.forEach(x=>x.w=[10,15,20,25].includes(x.w)||x.w>25?snapW(x.w):x.w));
@@ -144,7 +151,8 @@ function balance(){
   const banked=months.filter(m=>m<open).map(month).filter(m=>m.pct>=.7).reduce((a,m)=>a+m.pts,0);
   const spent=S.rewards.reduce((a,r)=>a+(r.claimed?r.cost:0),0);
   const bonus=(S.goals||[]).reduce((a,g)=>a+(g.done?g.points:0),0);
-  return{bal:banked+bonus-spent,pending:months.filter(m=>m>=open).reduce((a,m)=>a+month(m).pts,0)};
+  const books=S.books.reduce((a,b)=>a+(b.points||0),0);
+  return{bal:banked+bonus+books-spent,pending:months.filter(m=>m>=open).reduce((a,m)=>a+month(m).pts,0)};
 }
 const lost=()=>S.weights.length>1?Math.max(0,+(S.weights[0].kg-S.weights.at(-1).kg).toFixed(1)):0;
 function lostSince(from){
@@ -177,7 +185,24 @@ function progress(c,from){
 
 let tab='today',view=today(),mon=today().slice(0,7);
 const $=id=>document.getElementById(id);
-const bedText=()=>{const[h,m]=S.bed.split(':').map(Number);return((h%12)||12)+':'+pad(m)};
+const clock=min=>{const h=Math.floor(min/60),m=min%60;return((h%12)||12)+':'+pad(m)+(h<12?' AM':' PM')};
+/* a new bedtime starts the next day, so tonight cannot be moved */
+const bedOn=date=>S.bedNext&&date>=S.bedNext.from?S.bedNext.time:S.bed;
+const bedMin=date=>{const[h,m]=bedOn(date).split(':').map(Number);return h*60+m};
+const bedText=date=>clock(bedMin(date||today()));
+const nowMin=()=>{const d=new Date();return d.getHours()*60+d.getMinutes()};
+const bedOpen=()=>nowMin()>=bedMin(today())-120&&nowMin()<=bedMin(today());
+const passesUsed=m=>Object.entries(S.days).filter(([d,x])=>d.startsWith(m)&&x.pass).length;
+function passDue(date){
+  const day=S.days[date],h=day&&day.snap.find(x=>S.habits.find(h=>h.id===x.id)?.bed);
+  return h&&!day.done[h.id]&&!day.skip[h.id]?h.id:null;
+}
+function usePass(date){
+  const id=passDue(date),left=2-passesUsed(date.slice(0,7));
+  if(!id||date!==add(today(),-1))return;
+  if(left<1)return alert('Both passes for that month are used.');
+  if(confirm('Use 1 of '+left+' passes? Only if your Fitbit shows you were in bed by '+bedText(date)+'.')){S.days[date].done[id]=1;S.days[date].pass=1;save();render()}
+}
 const MOVES={home:'Squats, push-ups, planks, kettlebell carry, towel hold',gym:'Squats, push-ups, planks, farmer walk, dead hang',travel:'Squats, push-ups, planks, backpack carry, towel hold'};
 const nice=(d,o)=>dt(d).toLocaleDateString('en-GB',o);
 
@@ -194,10 +219,12 @@ function todayView(){
   const row=h=>{
     const done=day.done[h.id],sk=day.skip[h.id];
     let name=h.name,note=h.note;
-    if(h.bed){name='In bed by '+bedText();note='Tap when you turn in'}
-    if(h.read)note=S.book?'Reading: '+S.book:'Tap ⋯ to set your book';
+    let locked=false;
+    if(h.bed){name='In bed by '+bedText(view);
+      if(view===today()){locked=!bedOpen();note=done?'Logged':nowMin()<bedMin(view)-120?'Opens at '+clock(bedMin(view)-120):locked?'Closed for tonight':'Tap when you turn in'}
+      else{locked=!(day.pass||(!done&&!sk));note=day.pass?'Pass used':done?'Logged on time':(2-passesUsed(view.slice(0,7)))+' passes left · tap if you forgot'}}
     if(h.strength)note=MOVES[day.mode];
-    return `<div class="r ${done?'done':''} ${sk?'skip':''}"><button class="tap" data-a="toggle" data-v="${h.id}" aria-pressed="${!!done}"><span class="c">${done?'✓':''}</span><span class="t">${esc(name)}<span>${sk?'Skipped':esc(note)}</span></span><span class="sm">${sk?'–':num(day.snap.find(s=>s.id===h.id).w)}</span></button><button class="more" data-a="habit" data-v="${h.id}" aria-label="Options for ${esc(name)}">⋯</button></div>`;
+    return `<div class="r ${done?'done':''} ${sk||(locked&&!done)?'skip':''}"><button class="tap" ${locked?'aria-disabled="true"':''} data-a="toggle" data-v="${h.id}" aria-pressed="${!!done}"><span class="c">${done?'✓':''}</span><span class="t">${esc(name)}<span>${sk?'Skipped':esc(note)}</span></span><span class="sm">${sk?'–':num(day.snap.find(s=>s.id===h.id).w)}</span></button><button class="more" data-a="habit" data-v="${h.id}" aria-label="Options for ${esc(name)}">⋯</button></div>`;
   };
   const group=(c,label,extra)=>{const l=items.filter(h=>h.core===c);return l.length?`<div class="row"><div class="l">${label}</div>${extra||''}</div><div class="list">${l.map(row).join('')}</div>`:''};
   const modes=`<div class="seg">${['home','gym','travel'].map(m=>`<button class="${day.mode===m?'sel':''}" data-a="mode" data-v="${m}">${m[0].toUpperCase()+m.slice(1)}</button>`).join('')}</div>`;
@@ -206,6 +233,7 @@ function todayView(){
   <div class="card" style="flex-direction:row;align-items:center;gap:18px"><svg width="84" height="84" viewBox="0 0 84 84" role="img" aria-label="${pts} of ${max} points"><circle cx="42" cy="42" r="36" fill="none" stroke="#e6eae8" stroke-width="9"/>${pts?`<circle cx="42" cy="42" r="36" fill="none" stroke="#0f6b50" stroke-width="9" stroke-linecap="round" stroke-dasharray="${C*pts/(max||1)} ${C}" transform="rotate(-90 42 42)"/>`:''}<text x="42" y="50" text-anchor="middle" font-size="${pts>999?19:24}" font-weight="700" fill="#151a18">${num(pts)}</text></svg>
   <div><div style="font-size:16px;font-weight:600">${max&&pts>=max?'Full day. Well kept.':num(max-pts)+' of '+num(max)+' points to go'}</div><div class="sm">${left.length?left.length+' habit'+(left.length>1?'s':'')+' left':'Nothing left'}</div></div></div>
   ${Date.now()-(S.backup||S.created)>30*864e5?'<div class="card"><div>Time for a backup. Your history lives only on this phone.</div><button class="btn" data-a="export">Export backup</button></div>':''}
+  ${view===today()&&S.days[add(view,-1)]&&passDue(add(view,-1))&&passesUsed(add(view,-1).slice(0,7))<2?'<div class="card"><div>Forgot to tap last night?</div><button class="link" style="align-self:flex-start" data-a="pass">Use a pass</button></div>':''}
   ${group(true,'Core · every day')}
   ${group(false,'Flex',items.some(h=>h.strength)?modes:'')}
   ${other>=S.start?`<button class="link" data-a="day" data-v="${other}">${view===today()?'‹ Fill in yesterday':'Back to today ›'}</button>`:''}`;
@@ -225,6 +253,7 @@ function monthView(){
   const prev=add(mon+'-01',-1).slice(0,7),next=add(mon+'-01',32).slice(0,7);
   return `<div class="head"><h1>${nice(mon+'-01',{month:'long',year:'numeric'})}</h1><div style="display:flex">${prev>=S.start.slice(0,7)?`<button class="link" style="padding:10px" data-a="mon" data-v="${prev}" aria-label="Previous month">‹</button>`:''}${next<=today().slice(0,7)?`<button class="link" style="padding:10px" data-a="mon" data-v="${next}" aria-label="Next month">›</button>`:''}</div></div>
   <div class="card"><div><span style="font-size:34px;font-weight:700">${num(m.pts)}</span> <span class="sm">of ${num(m.max)} points so far</span></div><div style="color:#0f6b50;font-weight:600">${Math.round(m.pct*100)}% · ${m.pct>=.7?'70% or more, so it counts':'below the 70% needed to count'}</div></div>
+  <div class="card"><div class="row"><span class="l">Books this month</span><span>${booksIn(mon)} · minimum 1</span></div></div>
   <div class="card" style="padding:14px"><div class="g">${cells}</div><div class="sm">Darker means more of that day’s points</div></div>
   ${stats?`<div class="card">${stats}</div>`:''}
   <div class="card"><div class="l">Weekly review</div>${!days?'<div class="sm">Appears after your first full day.</div>':worst?worst+'<div class="sm">Ask yourself why, then pick one to fix this week.</div>':'<div>Nothing missed. Keep going.</div>'}</div>
@@ -249,6 +278,16 @@ function rewardsView(){
 }
 
 const due=g=>nice(g.due,{day:'numeric',month:'short',year:'numeric'});
+const booksIn=m=>S.books.filter(b=>b.date.startsWith(m)).length;
+function bookCard(){
+  const n=booksIn(today().slice(0,7));
+  return `<div class="card"><div class="row"><span style="font-size:17px;font-weight:700">Reading</span><span class="sm">${n} this month · minimum 1</span></div>
+  <div class="bar"><div style="width:${Math.min(100,n*100)}%"></div></div>
+  <div>${S.book?'Now reading: <b>'+esc(S.book)+'</b>':'No book entered yet.'}</div>
+  ${S.book?'<button class="btn" data-a="finish">I finished this book · +400</button>':''}
+  <button class="link" style="align-self:flex-start" data-a="book">${S.book?'Change book':'Enter book name'}</button>
+  ${S.books.length?'<div class="l">Finished</div>'+[...S.books].reverse().map(b=>`<div class="row"><span>${esc(b.title)}</span><span class="sm" style="flex:none">${nice(b.date,{day:'numeric',month:'short',year:'numeric'})}</span></div>`).join('')+'<button class="sm" style="align-self:flex-start" data-a="unfinish">Undo the last one</button>':''}</div>`;
+}
 function goalsView(){
   const card=g=>{
     const n=g.steps.filter(x=>x.done).length,h=S.habits.find(h=>h.id===g.habit);
@@ -269,6 +308,7 @@ function goalsView(){
     return `<div class="card"><div class="l">${y} so far</div>${c('Habit points',num(pts))}${c('Books finished',S.books.filter(b=>b.date.startsWith(y)).length)}${c('Milestones achieved',done.filter(g=>g.done.startsWith(y)).length)}${c('Rewards earned',S.rewards.filter(r=>r.claimed&&r.claimed.startsWith(y)).length)}</div>`.replace(' so far',y===today().slice(0,4)?' so far':'');
   }).join('');
   return `<div class="head"><h1>Goals</h1><button class="plus" data-a="goal" data-v="" aria-label="Add goal">+</button></div>
+  ${bookCard()}
   <div class="sm">One-time achievements, this year or years ahead. Points are added as soon as you mark one achieved.</div>
   ${S.goals.length?'':'<div class="card"><div>No goals yet. Tap + to list a certification or any one-time achievement.</div></div>'}
   ${years.map(y=>`<div class="l">${y}</div>${open.filter(g=>g.due.startsWith(y)).map(card).join('')}`).join('')}
@@ -331,15 +371,19 @@ function habitForm(h){
   $('sheet').querySelector('.days').onclick=e=>{const b=e.target.closest('[data-d]');if(!b)return;
     const d=+b.dataset.d;days=days.includes(d)?days.filter(x=>x!==d):[...days,d];b.classList.toggle('sel');b.setAttribute('aria-pressed',days.includes(d))};
 }
+function setBed(time){
+  const t=today();S.bed=bedOn(t);
+  if(time===S.bed)delete S.bedNext;else S.bedNext={time,from:add(t,1)};
+}
 function habitMenu(h){
   const day=S.days[view],used=Object.entries(S.days).filter(([d,x])=>d.startsWith(view.slice(0,7))&&x.skip[h.id]).length;
-  const can=day.skip[h.id]||used<h.skips;
-  sheet(esc(h.bed?'In bed by '+bedText():h.name),
+  const shut=h.bed&&(view!==today()||nowMin()>bedMin(view));
+  const can=!shut&&(day.skip[h.id]||used<h.skips);
+  sheet(esc(h.bed?'In bed by '+bedText(view):h.name),
     `<button type="button" class="btn" data-a="skip" data-v="${h.id}" ${can?'':'disabled style="opacity:.4"'}>${day.skip[h.id]?'Undo skip':'Skip for this day'}</button><div class="sm">${used} of ${h.skips} skips used this month</div>`+
-    (h.read?field('Book you are reading','book',S.book,'maxlength="60"')+'<button class="btn">Save book</button><button type="button" class="ghost" data-a="finish">I finished this book</button>'+(S.books.length?`<div class="card"><div class="l">Finished</div>${S.books.map(b=>`<div>${esc(b.title)}</div>`).join('')}<button type="button" class="link" data-a="unfinish">Undo the last one</button></div>`:''):'')+
-    (h.bed?field('Bedtime','bed',S.bed,'type="time" required')+'<button class="btn">Save bedtime</button>':'')+
+    (h.bed?field('Bedtime','bed',S.bedNext?.time||S.bed,'type="time" min="19:00" max="23:59" required')+'<div class="sm">A change starts tomorrow. The tick opens 2 hours before bedtime.</div><button class="btn">Save bedtime</button>':'')+
     `<button type="button" class="link" data-a="edit" data-v="${h.id}">Edit habit</button>`,'',
-    f=>{if(f.book!==undefined)S.book=f.book.trim();if(f.bed)S.bed=f.bed});
+    f=>{if(f.bed)setBed(f.bed)});
 }
 function rewardForm(r){
   /* free to change for 24 hours, then only harder */
@@ -375,7 +419,7 @@ function rewardForm(r){
     img.src=URL.createObjectURL(file)};
 }
 function settings(){
-  sheet('Settings',field('Bedtime','bed',S.bed,'type="time" required')+'<button class="btn">Save</button><div class="l">Backup</div><div class="sm">Everything stays on this phone. Export a backup now and then.</div><button type="button" class="ghost" data-a="export">Export backup</button><label class="l" for="imp">Restore from a backup</label><input type="file" id="imp" accept=".json,application/json" style="padding-top:12px">','',f=>{S.bed=f.bed});
+  sheet('Settings',field('Bedtime (a change starts tomorrow)','bed',S.bedNext?.time||S.bed,'type="time" min="19:00" max="23:59" required')+'<button class="btn">Save</button><div class="l">Backup</div><div class="sm">Everything stays on this phone. Export a backup now and then.</div><button type="button" class="ghost" data-a="export">Export backup</button><label class="l" for="imp">Restore from a backup</label><input type="file" id="imp" accept=".json,application/json" style="padding-top:12px">','',f=>setBed(f.bed));
   $('imp').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
     if(!d.habits||!d.days||!d.rewards)throw 0;
     if(confirm('Replace everything in the app with this backup?')){S=d;upgrade();save();close()}}catch(x){alert('That file is not a Habits backup.')}};
@@ -397,7 +441,11 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-a]');if(!b)return;
   const{a,v}=b.dataset,h=S.habits.find(x=>x.id===v),r=S.rewards.find(x=>x.id===v),day=S.days[view];
   if(a==='tab'){tab=v;view=today();mon=today().slice(0,7);render();scrollTo(0,0)}
-  else if(a==='toggle'){if(!day||view<add(today(),-1))return render();if(day.skip[v])delete day.skip[v];else if(day.done[v])delete day.done[v];else day.done[v]=1;save();render()}
+  else if(a==='toggle'){if(!day||view<add(today(),-1))return render();
+    if(h&&h.bed){
+      if(view===today()){if(!bedOpen())return render()}
+      else{if(day.pass){delete day.done[v];delete day.pass;save();render()}else usePass(view);return}
+    }if(day.skip[v])delete day.skip[v];else if(day.done[v])delete day.done[v];else day.done[v]=1;save();render()}
   else if(a==='mode'){day.mode=v;S.mode=v;save();render()}
   else if(a==='day'){view=v;render()}
   else if(a==='mon'){mon=v;render()}
@@ -405,10 +453,12 @@ document.addEventListener('click',e=>{
   else if(a==='newhabit')habitForm();
   else if(a==='habit')habitMenu(h);
   else if(a==='edit')habitForm(h);
-  else if(a==='skip'){if(day.skip[v])delete day.skip[v];else{day.skip[v]=1;delete day.done[v]}save();close()}
+  else if(a==='skip'){if(h.bed&&(view!==today()||nowMin()>bedMin(view)))return close();if(day.skip[v])delete day.skip[v];else{day.skip[v]=1;delete day.done[v]}save();close()}
   else if(a==='remove'){if(confirm('Remove this habit from tomorrow? Past days keep it.')){h.end=add(today(),1);if(today()===S.start){h.end=today();S.days[today()].snap=makeSnap(today())}save();close()}}
-  else if(a==='finish'){const title=$('f_book').value.trim();if(!title)return alert('Type the book title first.');S.books.push({title,date:today()});S.book='';save();close()}
-  else if(a==='unfinish'){if(confirm('Remove the last finished book?')){S.book=S.books.pop().title;save();close()}}
+  else if(a==='book')sheet('Your book',field('Book name','book',S.book,'required maxlength="80"'),'Save',f=>{S.book=f.book.trim()});
+  else if(a==='finish'){if(confirm('Finished "'+S.book+'"? This adds 400 points.')){S.books.push({title:S.book,date:today(),points:400});S.book='';save();render()}}
+  else if(a==='unfinish'){const last=S.books.at(-1);if(S.rewards.some(r=>r.claimed&&r.claimed>=last.date))alert('A reward has been claimed since, so this stays.');else if(confirm('Remove "'+last.title+'" and its points?')){S.book=S.books.pop().title;save();render()}}
+  else if(a==='pass')usePass(add(today(),-1));
   else if(a==='reward')rewardForm(r);
   else if(a==='goal')goalForm(S.goals.find(g=>g.id===v));
   else if(a==='step'){const x=S.goals.find(g=>g.id===v).steps[+b.dataset.i];x.done=!x.done;save();render()}
@@ -423,6 +473,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('sheet').style.display!=='block'){view=today();mon=today().slice(0,7);render()}});
 render();
+setInterval(()=>{if(tab==='today'&&!document.hidden&&$('sheet').style.display!=='block')render()},30000);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 </script>
