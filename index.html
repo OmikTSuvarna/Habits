@@ -62,6 +62,7 @@ const today=()=>iso(new Date());
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Math.random().toString(36).slice(2,9);
 const num=n=>Math.round(n).toLocaleString('en-US');
+const LEVELS=[[10,'Low · 10 points'],[15,'Medium · 15 points'],[20,'High · 20 points'],[25,'Top · 25 points']];
 const EVERY=[0,1,2,3,4,5,6];
 
 function seed(){
@@ -90,6 +91,9 @@ let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S){S=seed()}
 function upgrade(){
+  const snapW=w=>[10,15,20,25].reduce((a,b)=>Math.abs(b-w)<Math.abs(a-w)?b:a);
+  S.habits.forEach(h=>{h.w=snapW(h.w);if(h.next)h.next.w=snapW(h.next.w)});
+  Object.values(S.days).forEach(d=>d.snap.forEach(x=>x.w=[10,15,20,25].includes(x.w)||x.w>25?snapW(x.w):x.w));
   if(!S.freeUntil){const d=new Date();d.setDate(d.getDate()+7);S.freeUntil=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
   S.rewards.forEach(r=>{if(!r.from)r.from=iso(new Date(r.made||Date.now()))});
   /* you list your own goals: drop the untouched examples an earlier version added */
@@ -302,15 +306,15 @@ const field=(label,name,val,attr='')=>`<label class="l" for="f_${name}">${label}
 const select=(label,name,opts,val)=>`<label class="l" for="f_${name}">${label}</label><select id="f_${name}" name="${name}">${opts.map(([v,t])=>`<option value="${esc(v)}" ${String(v)===String(val)?'selected':''}>${esc(t)}</option>`).join('')}</select>`;
 
 function habitForm(h){
-  const cur=h?Object.assign({},h,h.next):{name:'',note:'',core:false,w:'',days:EVERY,skips:4};
+  const cur=h?Object.assign({},h,h.next):{name:'',note:'',core:false,w:15,days:EVERY,skips:4};
   let days=[...cur.days];
   sheet(h?'Edit habit':'New habit',
     field('Name','name',cur.name,'required maxlength="40"')+
     (h&&(h.bed||h.strength||h.read)?'':field('Detail (optional)','note',cur.note,'maxlength="60"'))+
     select('Type','core',[[1,'Core'],[0,'Flex']],cur.core?1:0)+
-    field('Points','w',cur.w,'type="number" min="0" step="1" inputmode="numeric" required')+
+    select('Priority','w',LEVELS,cur.w)+
     `<div class="l">Days</div><div class="days">${[1,2,3,4,5,6,0].map(d=>`<button type="button" class="${days.includes(d)?'sel':''}" aria-pressed="${days.includes(d)}" data-d="${d}">${DOW[d]}</button>`).join('')}</div>`+
-    (h?'<div class="sm">'+(today()<=S.freeUntil?'Points changes apply today, until '+nice(S.freeUntil,{day:'numeric',month:'short'})+'. After that, they start next month.':'Points and type changes start next month.')+' Other changes start tomorrow.</div><button type="button" class="link" data-a="remove" data-v="'+h.id+'">Remove habit</button>':select('How long','once',[[0,'Every week'],[1,'Next 7 days only']],0))+
+    (h?'<div class="sm">'+(today()<=S.freeUntil?'Priority changes apply today, until '+nice(S.freeUntil,{day:'numeric',month:'short'})+'. After that, they start next month.':'Priority and type changes start next month.')+' Other changes start tomorrow.</div><button type="button" class="link" data-a="remove" data-v="'+h.id+'">Remove habit</button>':select('How long','once',[[0,'Every week'],[1,'Next 7 days only']],0))+
     field('Skips allowed a month','skips',cur.skips,'type="number" min="0" max="10" required'),
     h?'Save':'Add habit',
     f=>{
