@@ -38,7 +38,7 @@ button{border:0;background:none;cursor:pointer;padding:0}
 .g>*{height:40px;border-radius:10px;display:flex;align-items:center;justify-content:center}
 .a{background:#0f6b50;color:#fff}.b{background:#9fcdbb}.cc{background:#e4efea}.z{background:#f0f1f0;color:#66706b}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-around;background:#fff;border-top:1px solid #e6eae8;padding:8px 0 calc(env(safe-area-inset-bottom) + 8px)}
-nav button{padding:10px 22px;font-size:13px;color:#66706b}nav .sel{color:#0f6b50;font-weight:700}
+nav button{padding:10px 14px;font-size:13px;color:#66706b}nav .sel{color:#0f6b50;font-weight:700}
 #sheet{position:fixed;inset:0;background:#f5f6f5;overflow:auto;z-index:5;display:none}
 #sheet>form{max-width:520px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 14px) 20px calc(env(safe-area-inset-bottom) + 30px);display:flex;flex-direction:column;gap:12px}
 input,select{width:100%;min-height:50px;border:0;border-radius:14px;background:#fff;padding:0 14px;font-size:16px}
@@ -90,6 +90,15 @@ function seed(){
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S){S=seed()}
+function upgrade(){
+  S.rewards.forEach(r=>{if(!r.from)r.from=iso(new Date(r.made||Date.now()))});
+  /* you list your own goals: drop the untouched examples an earlier version added */
+  const examples={g1:'FMEA certification',g2:'LEED Green Associate',g3:'FMVA certification',g4:'Certified Facility Manager (CFM)'};
+  S.goals=(S.goals||[]).filter(g=>!(examples[g.id]===g.name&&!g.done&&!g.steps.length&&!g.habit&&!S.rewards.some(r=>r.conds.some(c=>c.goal===g.id))));
+  /* target month becomes a full date: the last day of that month */
+  S.goals.forEach(g=>{if(g.due.length===7){const[y,m]=g.due.split('-').map(Number);g.due=g.due+'-'+pad(new Date(y,m,0).getDate())}});
+}
+upgrade();
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('Could not save. Storage may be full; try a smaller reward photo.')}}
 
 /* Habit settings in force on a date */
@@ -132,17 +141,36 @@ function balance(){
   const months=[...new Set(Object.keys(S.days).map(d=>d.slice(0,7)))];
   const banked=months.filter(m=>m<open).map(month).filter(m=>m.pct>=.7).reduce((a,m)=>a+m.pts,0);
   const spent=S.rewards.reduce((a,r)=>a+(r.claimed?r.cost:0),0);
-  return{bal:banked-spent,pending:months.filter(m=>m>=open).reduce((a,m)=>a+month(m).pts,0)};
+  const bonus=(S.goals||[]).reduce((a,g)=>a+(g.done?g.points:0),0);
+  return{bal:banked+bonus-spent,pending:months.filter(m=>m>=open).reduce((a,m)=>a+month(m).pts,0)};
 }
 const lost=()=>S.weights.length>1?Math.max(0,+(S.weights[0].kg-S.weights.at(-1).kg).toFixed(1)):0;
-function progress(c){
-  const days=Object.values(S.days);
-  if(c.type==='weight')return[lost(),'Weight lost',' kg'];
-  if(c.type==='books')return[S.books.length,'Books finished',''];
+function lostSince(from){
+  const w=S.weights;if(!w.length)return 0;
+  const base=[...w].reverse().find(x=>x.date<=from)||w[0];
+  return Math.max(0,+(base.kg-w.at(-1).kg).toFixed(1));
+}
+/* months in a row at or under a weight, judged from weigh-ins no more than 45 days apart */
+function held(kg,from){
+  let start=null,prev=null;
+  S.weights.filter(w=>w.date>=from).forEach(w=>{
+    if(prev&&dt(w.date)-dt(prev)>45*864e5)start=null;
+    if(w.kg<=kg){start=start||w.date}else start=null;
+    prev=w.date;
+  });
+  if(!start||dt(today())-dt(prev)>45*864e5)return 0;
+  return Math.floor((dt(prev)-dt(start))/864e5/30.4*10)/10;
+}
+const daysDone=(id,from)=>Object.entries(S.days).filter(([d,x])=>d>=from&&x.done[id]).length;
+function progress(c,from){
+  if(c.type==='weight')return[lostSince(from),'Weight lost',' kg'];
+  if(c.type==='hold')return[held(c.kg,from),'Held at '+c.kg+' kg or less',' months'];
+  if(c.type==='goal'){const g=S.goals.find(g=>g.id===c.goal);return[g&&g.done?1:0,g?g.name:'Milestone','']}
+  if(c.type==='books')return[S.books.filter(b=>(b.date||from)>=from).length,'Books finished',''];
   if(c.type==='walkdays'){const walks=S.habits.filter(h=>h.walk).map(h=>h.id);
-    return[days.filter(d=>walks.filter(id=>d.done[id]).length>=2).length,'Days with 2+ walks','']}
+    return[Object.entries(S.days).filter(([d,x])=>d>=from&&walks.filter(id=>x.done[id]).length>=2).length,'Days with 2+ walks','']}
   const h=S.habits.find(h=>h.id===c.habit);
-  return[days.filter(d=>d.done[c.habit]).length,h?h.name+' days':'Habit days',''];
+  return[daysDone(c.habit,from),h?h.name+' days':'Habit days',''];
 }
 
 let tab='today',view=today(),mon=today().slice(0,7);
@@ -153,8 +181,8 @@ const nice=(d,o)=>dt(d).toLocaleDateString('en-GB',o);
 
 function render(){
   sync();
-  $('app').innerHTML={today:todayView,month:monthView,rewards:rewardsView}[tab]();
-  $('nav').innerHTML=['today','month','rewards'].map(t=>`<button class="${t===tab?'sel':''}" data-a="tab" data-v="${t}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('');
+  $('app').innerHTML={goals:goalsView,today:todayView,month:monthView,rewards:rewardsView}[tab]();
+  $('nav').innerHTML=['today','month','goals','rewards'].map(t=>`<button class="${t===tab?'sel':''}" data-a="tab" data-v="${t}">${t[0].toUpperCase()+t.slice(1)}</button>`).join('');
 }
 function todayView(){
   if(view<add(today(),-1)||view>today()||view<S.start)view=today();
@@ -175,6 +203,7 @@ function todayView(){
   return `<div class="head"><div><div class="sm">${nice(view,{weekday:'long',day:'numeric',month:'long'})}</div><h1>${view===today()?'Today':'Yesterday'}</h1></div><button class="plus" data-a="newhabit" aria-label="Add habit">+</button></div>
   <div class="card" style="flex-direction:row;align-items:center;gap:18px"><svg width="84" height="84" viewBox="0 0 84 84" role="img" aria-label="${pts} of 100 points"><circle cx="42" cy="42" r="36" fill="none" stroke="#e6eae8" stroke-width="9"/>${pts?`<circle cx="42" cy="42" r="36" fill="none" stroke="#0f6b50" stroke-width="9" stroke-linecap="round" stroke-dasharray="${C*pts/100} ${C}" transform="rotate(-90 42 42)"/>`:''}<text x="42" y="50" text-anchor="middle" font-size="24" font-weight="700" fill="#151a18">${pts}</text></svg>
   <div><div style="font-size:16px;font-weight:600">${pts>=100?'Full day. Well kept.':(100-pts)+' points to go'}</div><div class="sm">${left.length?left.length+' habit'+(left.length>1?'s':'')+' left':'Nothing left'}</div></div></div>
+  ${Date.now()-(S.backup||S.created)>30*864e5?'<div class="card"><div>Time for a backup. Your history lives only on this phone.</div><button class="btn" data-a="export">Export backup</button></div>':''}
   ${group(true,'Core · every day')}
   ${group(false,'Flex',items.some(h=>h.strength)?modes:'')}
   ${other>=S.start?`<button class="link" data-a="day" data-v="${other}">${view===today()?'‹ Fill in yesterday':'Back to today ›'}</button>`:''}`;
@@ -203,7 +232,7 @@ function monthView(){
 function rewardsView(){
   const{bal,pending}=balance();
   const card=r=>{
-    const ps=r.conds.map(c=>{const[v,label,unit]=progress(c);return{v,label,unit,t:c.target}});
+    const ps=r.conds.map(c=>{const[v,label,unit]=progress(c,r.from);return{v,label,unit,t:c.target}});
     const ok=ps.every(p=>p.v>=p.t)&&bal>=r.cost;
     if(r.cost)ps.unshift({v:Math.max(0,bal),label:'Points',unit:'',t:r.cost});
     return `<div class="card ${r.big?'big':''}" ${ok&&!r.claimed?'style="border:2px solid #0f6b50"':''}>${r.photo?`<img class="ph" src="${esc(r.photo)}" alt="">`:''}
@@ -215,6 +244,52 @@ function rewardsView(){
   return `<div class="head"><h1>Rewards</h1><button class="plus" data-a="reward" data-v="" aria-label="Add reward">+</button></div>
   <div><span style="font-size:34px;font-weight:700">${num(bal)}</span> <span class="sm">points to spend</span><div class="sm">${num(pending)} waiting. They bank when the month ends at 70% or more.</div></div>
   ${[...S.rewards].sort((a,b)=>!!a.claimed-!!b.claimed||!!b.big-!!a.big).map(card).join('')}`;
+}
+
+const due=g=>nice(g.due,{day:'numeric',month:'short',year:'numeric'});
+function goalsView(){
+  const card=g=>{
+    const n=g.steps.filter(x=>x.done).length,h=S.habits.find(h=>h.id===g.habit);
+    const late=!g.done&&g.due<today();
+    return `<div class="card"><div class="row"><span style="font-size:17px;font-weight:700">${esc(g.name)}</span><span class="sm" style="flex:none">${g.done?'Achieved':'+'+num(g.points)}</span></div>
+    <div class="sm">${g.done?'Achieved '+nice(g.done,{day:'numeric',month:'short',year:'numeric'})+' · +'+num(g.points)+' points':'Target '+due(g)+(late?' · past target':'')}</div>
+    ${g.steps.map((x,i)=>`<button data-a="step" data-v="${g.id}" data-i="${i}" aria-pressed="${!!x.done}" class="${x.done?'done':''}" style="display:flex;gap:12px;align-items:center;text-align:left;min-height:40px"><span class="c">${x.done?'✓':''}</span><span>${esc(x.t)}</span></button>`).join('')}
+    ${g.steps.length?`<div class="bar"><div style="width:${100*n/g.steps.length}%"></div></div>`:''}
+    ${h?`<div class="sm">Daily habit: ${esc(h.name)} · ${daysDone(h.id,iso(new Date(g.made)))} days logged</div>`:''}
+    ${g.done?`<button class="sm" style="align-self:flex-start" data-a="unachieve" data-v="${g.id}">Undo</button>`:`<button class="btn" data-a="achieve" data-v="${g.id}">Mark achieved</button><button class="link" style="align-self:flex-start" data-a="goal" data-v="${g.id}">Edit</button>`}</div>`;
+  };
+  const open=S.goals.filter(g=>!g.done).sort((a,b)=>a.due.localeCompare(b.due)),done=S.goals.filter(g=>g.done);
+  const years=[...new Set(open.map(g=>g.due.slice(0,4)))];
+  const past=[];for(let y=+today().slice(0,4);y>=+S.start.slice(0,4);y--)past.push(String(y));
+  const review=past.map(y=>{
+    const pts=Object.keys(S.days).filter(d=>d.startsWith(y)&&d<=today()).reduce((a,d)=>a+score(d),0);
+    const c=(l,v)=>`<div class="row"><span>${l}</span><span>${v}</span></div>`;
+    return `<div class="card"><div class="l">${y} so far</div>${c('Habit points',num(pts))}${c('Books finished',S.books.filter(b=>b.date.startsWith(y)).length)}${c('Milestones achieved',done.filter(g=>g.done.startsWith(y)).length)}${c('Rewards earned',S.rewards.filter(r=>r.claimed&&r.claimed.startsWith(y)).length)}</div>`.replace(' so far',y===today().slice(0,4)?' so far':'');
+  }).join('');
+  return `<div class="head"><h1>Goals</h1><button class="plus" data-a="goal" data-v="" aria-label="Add goal">+</button></div>
+  <div class="sm">One-time achievements, this year or years ahead. Points are added as soon as you mark one achieved.</div>
+  ${S.goals.length?'':'<div class="card"><div>No goals yet. Tap + to list a certification or any one-time achievement.</div></div>'}
+  ${years.map(y=>`<div class="l">${y}</div>${open.filter(g=>g.due.startsWith(y)).map(card).join('')}`).join('')}
+  ${done.length?`<div class="l">Achieved</div>${done.map(card).join('')}`:''}
+  <div class="l">Year by year</div>${review}`;
+}
+function goalForm(g){
+  const locked=g&&Date.now()-g.made>864e5;
+  const cur=g||{name:'',points:'',due:'',steps:[],habit:''};
+  sheet(g?'Edit goal':'New goal',
+    field('Goal','name',cur.name,'required maxlength="60"')+
+    field('Target date','due',cur.due,'type="date" required')+
+    field('Points','points',cur.points,`type="number" min="0" ${locked?'max="'+cur.points+'"':''} step="1" inputmode="numeric" required`)+
+    `<label class="l" for="f_steps">Steps (optional, one per line)</label><textarea id="f_steps" name="steps" rows="4" style="border:0;border-radius:14px;padding:12px 14px;font-size:16px">${esc(cur.steps.map(x=>x.t).join('\n'))}</textarea>`+
+    select('Daily habit that feeds it (optional)','habit',[['','None'],...S.habits.filter(h=>!h.end).map(h=>[h.id,h.name])],cur.habit)+
+    `<div class="sm">${locked?'Points can now only go down.':'You can change points freely for 24 hours. After that, they can only go down.'}</div>`+
+    (g?`<button type="button" class="link" data-a="delgoal" data-v="${g.id}">Delete goal</button>`:''),
+    g?'Save':'Add goal',
+    f=>{
+      const steps=f.steps.split('\n').map(t=>t.trim()).filter(Boolean).map(t=>({t,done:cur.steps.find(x=>x.t===t)?.done||false}));
+      const data={name:f.name,due:f.due,points:+f.points,steps,habit:f.habit};
+      if(g)Object.assign(g,data);else S.goals.push({id:uid(),made:Date.now(),...data});
+    });
 }
 
 /* Sheets */
@@ -269,15 +344,15 @@ function rewardForm(r){
   const locked=r&&Date.now()-r.made>864e5;
   const cur=r||{name:'',cost:5000,conds:[]};
   let conds=cur.conds.map(c=>({...c})),photo=cur.photo;
-  const types=[['books','Books finished'],['weight','Weight lost (kg)'],['walkdays','Days with 2+ walks'],...S.habits.map(h=>['habit:'+h.id,h.name+' (days done)'])];
-  const key=c=>c.type==='habit'?'habit:'+c.habit:c.type;
-  const drawConds=()=>{$('conds').innerHTML=conds.map((c,i)=>`<div class="row"><span style="flex:1">${esc(types.find(t=>t[0]===key(c))?.[1])}</span><input aria-label="Target" style="width:90px" type="number" name="c${i}" value="${c.target}" min="${locked&&i<cur.conds.length?cur.conds[i].target:1}" required data-i="${i}">${locked&&i<cur.conds.length?'':`<button type="button" class="more" data-x="${i}" aria-label="Remove condition">×</button>`}</div>`).join('')};
+  const types=[['books','Books finished'],['hold','Keep weight off (months)'],...S.goals.map(g=>['goal:'+g.id,'Achieve: '+g.name]),['weight','Weight lost (kg)'],['walkdays','Days with 2+ walks'],...S.habits.map(h=>['habit:'+h.id,h.name+' (days done)'])];
+  const key=c=>c.type==='habit'?'habit:'+c.habit:c.type==='goal'?'goal:'+c.goal:c.type;
+  const drawConds=()=>{$('conds').innerHTML=conds.map((c,i)=>`<div class="row"><span style="flex:1">${esc(types.find(t=>t[0]===key(c))?.[1])}</span>${c.type==='hold'?`<input aria-label="At or under, kg" placeholder="kg" style="width:80px" type="number" step="0.1" min="30" ${locked&&i<cur.conds.length?'max="'+cur.conds[i].kg+'"':''} value="${c.kg||''}" required data-k="${i}">`:''}${c.type==='goal'?'':`<input aria-label="Target" style="width:80px" type="number" name="c${i}" value="${c.target}" min="${locked&&i<cur.conds.length?cur.conds[i].target:1}" required data-i="${i}">`}${locked&&i<cur.conds.length?'':`<button type="button" class="more" data-x="${i}" aria-label="Remove condition">×</button>`}</div>`).join('')};
   sheet(r?'Edit reward':'New reward',
     field('Reward','name',cur.name,'required maxlength="40"')+
     (photo?`<img class="ph" id="prev" src="${photo}" alt="">`:'<img class="ph" id="prev" alt="" style="display:none">')+
     '<label class="l" for="file">Photo (optional)</label><input type="file" id="file" accept="image/*" style="padding-top:12px">'+
     field('Points to spend (0 = free milestone)','cost',cur.cost,`type="number" min="${locked?cur.cost:0}" step="100" required`)+
-    '<div class="l">Conditions to unlock</div><div id="conds"></div>'+
+    '<div class="sm">Progress counts from the day the reward is created.</div><div class="l">Conditions to unlock</div><div id="conds"></div>'+
     select('Add a condition','type',[['','Choose one…'],...types],'')+
     `<div class="sm">${locked?'This reward is locked in. You can make it harder, not easier.':'You can change it freely for 24 hours. After that, only harder.'}</div>`+
     (r&&!locked?'<button type="button" class="link" data-a="delreward" data-v="'+r.id+'">Delete reward</button>':''),
@@ -285,13 +360,13 @@ function rewardForm(r){
     f=>{
       const data={name:f.name,cost:+f.cost,conds,photo};
       if(!data.cost&&!conds.length){alert('Add points or at least one condition.');return false}
-      if(r)Object.assign(r,data);else S.rewards.push({id:uid(),made:Date.now(),...data});
+      if(r)Object.assign(r,data);else S.rewards.push({id:uid(),made:Date.now(),from:today(),...data});
     });
   drawConds();
-  $('conds').oninput=e=>{if(e.target.dataset.i)conds[+e.target.dataset.i].target=+e.target.value};
+  $('conds').oninput=e=>{if(e.target.dataset.i)conds[+e.target.dataset.i].target=+e.target.value;if(e.target.dataset.k)conds[+e.target.dataset.k].kg=+e.target.value};
   $('conds').onclick=e=>{const x=e.target.dataset.x;if(x!==undefined){conds.splice(+x,1);drawConds()}};
   $('f_type').onchange=e=>{const v=e.target.value;e.target.value='';if(!v)return;
-    const[type,habit]=v.split(':');conds.push({type,habit,target:1});drawConds()};
+    const[type,id]=v.split(':');conds.push(type==='goal'?{type,goal:id,target:1}:{type,habit:id,target:1});drawConds()};
   $('file').onchange=e=>{const file=e.target.files[0];if(!file)return;const img=new Image();
     img.onload=()=>{const s=Math.min(1,600/img.width),c=document.createElement('canvas');c.width=img.width*s;c.height=img.height*s;
       c.getContext('2d').drawImage(img,0,0,c.width,c.height);photo=c.toDataURL('image/jpeg',.7);$('prev').src=photo;$('prev').style.display='';URL.revokeObjectURL(img.src)};
@@ -301,12 +376,13 @@ function settings(){
   sheet('Settings',field('Bedtime','bed',S.bed,'type="time" required')+'<button class="btn">Save</button><div class="l">Backup</div><div class="sm">Everything stays on this phone. Export a backup now and then.</div><button type="button" class="ghost" data-a="export">Export backup</button><label class="l" for="imp">Restore from a backup</label><input type="file" id="imp" accept=".json,application/json" style="padding-top:12px">','',f=>{S.bed=f.bed});
   $('imp').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
     if(!d.habits||!d.days||!d.rewards)throw 0;
-    if(confirm('Replace everything in the app with this backup?')){S=d;save();close()}}catch(x){alert('That file is not a Habits backup.')}};
+    if(confirm('Replace everything in the app with this backup?')){S=d;upgrade();save();close()}}catch(x){alert('That file is not a Habits backup.')}};
 }
 function exportData(){
   const file=new File([JSON.stringify(S)],'habits-backup-'+today()+'.json',{type:'application/json'});
-  if(navigator.canShare&&navigator.canShare({files:[file]})){navigator.share({files:[file]}).catch(()=>{});return}
-  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();
+  const saved=()=>{S.backup=Date.now();save();if($('sheet').style.display!=='block')render()};
+  if(navigator.canShare&&navigator.canShare({files:[file]})){navigator.share({files:[file]}).then(saved).catch(()=>{});return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();saved();
 }
 
 document.addEventListener('submit',e=>{
@@ -332,6 +408,11 @@ document.addEventListener('click',e=>{
   else if(a==='finish'){const title=$('f_book').value.trim();if(!title)return alert('Type the book title first.');S.books.push({title,date:today()});S.book='';save();close()}
   else if(a==='unfinish'){if(confirm('Remove the last finished book?')){S.book=S.books.pop().title;save();close()}}
   else if(a==='reward')rewardForm(r);
+  else if(a==='goal')goalForm(S.goals.find(g=>g.id===v));
+  else if(a==='step'){const x=S.goals.find(g=>g.id===v).steps[+b.dataset.i];x.done=!x.done;save();render()}
+  else if(a==='achieve'){const g=S.goals.find(g=>g.id===v);if(confirm('Mark "'+g.name+'" as achieved? This adds '+num(g.points)+' points.')){g.done=today();save();render()}}
+  else if(a==='unachieve'){const g=S.goals.find(g=>g.id===v);if(S.rewards.some(r=>r.claimed&&(r.cost||r.conds.some(c=>c.goal===v))&&r.claimed>=g.done))alert('A reward has been claimed since, so this stays.');else if(confirm('Undo this achievement and remove its points?')){delete g.done;save();render()}}
+  else if(a==='delgoal'){if(S.rewards.some(r=>r.conds.some(c=>c.goal===v)))alert('A reward requires this goal, so it cannot be deleted.');else if(confirm('Delete this goal?')){S.goals=S.goals.filter(g=>g.id!==v);save();close()}}
   else if(a==='delreward'){if(confirm('Delete this reward?')){S.rewards=S.rewards.filter(x=>x!==r);save();close()}}
   else if(a==='claim'){if(confirm('Claim "'+r.name+'"?'+(r.cost?' This spends '+num(r.cost)+' points.':''))){r.claimed=today();save();render()}}
   else if(a==='weigh'){sheet('Weigh in',field('Weight today (kg)','kg','','type="number" step="0.1" min="30" max="300" inputmode="decimal" required')+'<div class="sm">Once a week is enough. It never changes your points.</div>','Save',f=>{S.weights=S.weights.filter(w=>w.date!==today());S.weights.push({date:today(),kg:+f.kg})})}
